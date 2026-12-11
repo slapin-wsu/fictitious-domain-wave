@@ -121,13 +121,85 @@
     #hint { display: none; }
     .prev select { max-width: 100%; }
   }
+
+  /* ---- About dialog ---- */
+  #btnAbout { margin-left: auto; align-self: center; }
+  #about { max-width: min(680px, calc(100vw - 24px)); max-height: calc(100vh - 40px); padding: 0;
+           border: 1px solid var(--line); border-radius: 12px; color: var(--ink);
+           box-shadow: 0 12px 40px rgba(16, 24, 40, .25); }
+  #about::backdrop { background: rgba(16, 24, 40, .45); }
+  #about[open] { display: flex; flex-direction: column; }
+  #about .about-body { padding: 18px 22px 8px; overflow-y: auto; min-height: 0; font-size: 14px; line-height: 1.55; }
+  #about h2 { margin: 0 0 10px; font-size: 18px; }
+  #about h3 { margin: 16px 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  #about p { margin: 0 0 8px; }
+  #about ul { margin: 0 0 8px; padding-left: 20px; }
+  #about li { margin-bottom: 4px; }
+  #about .eq { display: block; margin: 6px 0 8px; padding: 6px 10px; background: var(--bg);
+               border-radius: 7px; font-family: "Times New Roman", Times, serif; font-size: 15.5px; }
+  #about a { color: var(--accent); }
+  #about .cite { padding: 10px 12px; border-left: 3px solid var(--accent); background: var(--bg); border-radius: 0 7px 7px 0; }
+  #about .about-foot { display: flex; justify-content: flex-end; padding: 10px 22px 16px; }
 </style>
 </head>
 <body>
 <header>
   <h1>Wave simulator: scattering by a quarter-disc obstacle</h1>
   <p>The original C++ solver, compiled to WebAssembly, runs right here in your browser; nothing is sent to a server.</p>
+  <button id="btnAbout" title="What is being solved, and how">About</button>
 </header>
+
+<dialog id="about" aria-labelledby="aboutTitle">
+  <div class="about-body">
+    <h2 id="aboutTitle">About this simulation</h2>
+
+    <h3>The problem</h3>
+    <p>A wave pulse spreads out across a square and hits an obstacle, a quarter disc in the
+       lower-right corner, which scatters it. The wave is described by the two-dimensional wave equation</p>
+    <span class="eq">&phi;<sub>tt</sub> &minus; c<sup>2</sup>&Delta;&phi; = 0 &nbsp; in the square (0,1)&times;(0,1) outside the obstacle, &nbsp; 0 &lt; t &le; 1,</span>
+    <ul>
+      <li><b>On the obstacle</b> the wave vanishes: &phi; = 0.</li>
+      <li><b>On the outer edges</b> an absorbing condition &part;&phi;/&part;n + (1/c)&nbsp;&part;&phi;/&part;t = 0 lets
+          the wave leave the square with little reflection, as if the domain were unbounded.</li>
+      <li><b>At the start</b> &phi; is a smooth bump of the form cos<sup>2</sup>, centred in the square, at rest (&phi;<sub>t</sub> = 0).</li>
+    </ul>
+    <p>The colored surface is &phi;(x, y, t) and the red line marks the obstacle. The energy chart shows how much
+       wave energy is still inside the square.</p>
+
+    <h3>How it is solved</h3>
+    <ul>
+      <li><b>Fictitious domain.</b> Instead of building a mesh that follows the curved obstacle, the
+          equation is solved on the whole square with a simple uniform grid. The condition on the obstacle
+          is enforced through a <b>Lagrange multiplier</b> defined at points along the obstacle's edge, so the
+          obstacle can have any shape or position without remeshing.</li>
+      <li><b>Mixed formulation.</b> The equation is written as a first-order system for the
+          velocity v = &phi;<sub>t</sub> and the gradient p = &nabla;&phi;:
+          <span class="eq">v<sub>t</sub> = c<sup>2</sup>&nbsp;div&nbsp;p, &nbsp;&nbsp; p<sub>t</sub> = &nabla;v.</span></li>
+      <li><b>Space discretization.</b> Mixed finite elements of Raviart&ndash;Thomas type on rectangles:
+          p is approximated by lowest-order Raviart&ndash;Thomas elements and v by piecewise constants.</li>
+      <li><b>Time stepping.</b> A finite-difference scheme in time. Each step solves tridiagonal systems
+          for the two components of p, then a small saddle-point problem for v and the
+          multiplier, which is solved by a <b>conjugate gradient</b> algorithm.</li>
+      <li><b>Stability.</b> The scheme needs a small enough time step: the number c&middot;&Delta;t/h
+          (0.2 in the paper) should stay below about 0.7.</li>
+    </ul>
+
+    <h3>This page</h3>
+    <p>The solver is the original 2004 C++ code, compiled to WebAssembly so it runs in your browser.
+       Its results are identical to the native program's. The <b>Paper settings</b> button restores the values used
+       in the paper: h = 1/100, &Delta;t = 1/500, c = 1, obstacle radius 2/5 with 25 intervals on its edge.
+       To see the pre-computed paper run without running anything, open the
+       <a href="../">viewer</a>.</p>
+
+    <h3>Original paper</h3>
+    <p class="cite">R. Glowinski and S. Lapin,
+       <a href="https://doi.org/10.2478/cmam-2004-0024" target="_blank" rel="noopener"><i>Solution of a wave equation by a
+       mixed finite element &ndash; fictitious domain method</i></a>,
+       Computational Methods in Applied Mathematics, vol.&nbsp;4 (2004), no.&nbsp;4, pp.&nbsp;431&ndash;444.
+       DOI&nbsp;<a href="https://doi.org/10.2478/cmam-2004-0024" target="_blank" rel="noopener">10.2478/cmam-2004-0024</a>.</p>
+  </div>
+  <form method="dialog" class="about-foot"><button class="primary">Close</button></form>
+</dialog>
 
 <section id="settings">
   <fieldset id="form">
@@ -752,6 +824,7 @@ stage.addEventListener("wheel", e => {
 
 document.addEventListener("keydown", e => {
   if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;  // typing in a field
+  if ($("about").open) return;                                                  // About dialog has the keys
   if (e.code === "Space") { e.preventDefault(); setPlaying(!playing); }
   else if (e.key === "ArrowRight") { setPlaying(false); setFrame(frame + 1); }
   else if (e.key === "ArrowLeft") { setPlaying(false); setFrame(frame - 1); }
@@ -770,6 +843,14 @@ if (typeof WebAssembly !== "object" || typeof Worker !== "function") {
   showError("This browser does not support WebAssembly workers, which the simulator needs.");
   $("btnRun").disabled = true; $("btnQuick").disabled = true;
 }
+
+/* ---------- About dialog ---------- */
+$("btnAbout").onclick = () => {
+  $("about").showModal();
+  $("about").querySelector(".about-body").scrollTop = 0;   // start at the top, not at the focused Close button
+  $("about").scrollTop = 0;
+};
+$("about").addEventListener("click", e => { if (e.target === $("about")) $("about").close(); });  // click outside closes
 </script>
 </body>
 </html>
