@@ -1,0 +1,775 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wave simulator: scattering by a quarter-disc obstacle</title>
+<!--
+  Browser-only simulator. The C++ solver (wave_web.cpp, a run-time-configurable copy of
+  wave_2004.cpp) is compiled to WebAssembly (wave.wasm) and runs in worker.js on the
+  visitor's own computer; nothing is sent to a server. Plain HTML, CSS and JavaScript.
+-->
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --ink: #1d2433; --muted: #667085;
+    --line: #e3e6eb; --accent: #2f6fde; --red: #d62728; --ok: #1a7f37; --warn: #b35900;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color: var(--ink); background: var(--bg);
+    display: grid; grid-template-rows: auto auto 1fr auto; height: 100vh;
+    grid-template-columns: minmax(0, 1fr);   /* never wider than the screen */
+  }
+  header { padding: 12px 20px 6px; display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+  header h1 { margin: 0; font-size: 18px; font-weight: 600; }
+  header p { margin: 0; color: var(--muted); font-size: 13px; }
+
+  /* ---- settings ---- */
+  #settings { margin: 0 12px 10px; background: var(--panel); border: 1px solid var(--line);
+              border-radius: 10px; padding: 12px 14px; }
+  .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 10px 12px; }
+  .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 3px; white-space: nowrap; }
+  .field input { width: 100%; font: inherit; padding: 5px 7px; border: 1px solid var(--line);
+                 border-radius: 7px; background: #fff; font-variant-numeric: tabular-nums; }
+  .field input:focus { outline: 2px solid #bcd2fb; border-color: var(--accent); }
+  .field input:invalid { border-color: var(--red); }
+  .field .sub { font-size: 11px; color: var(--muted); margin-top: 2px; min-height: 14px; }
+  .field .sub a { color: var(--accent); cursor: pointer; text-decoration: none; }
+  fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+  fieldset:disabled { opacity: .55; }
+  .runbar { display: flex; align-items: center; gap: 12px; margin-top: 12px; flex-wrap: wrap; }
+  #checks { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  #checks b { font-weight: 600; }
+  #checks .ok { color: var(--ok); } #checks .warn { color: var(--warn); } #checks .bad { color: var(--red); }
+  .progress { flex: 1; min-width: 180px; display: flex; flex-direction: column; gap: 3px; }
+  .bar { height: 8px; background: #edf0f4; border-radius: 4px; overflow: hidden; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .25s; }
+  .bar.busy > div { width: 30% !important; animation: slide 1.1s ease-in-out infinite; }
+  @keyframes slide { from { margin-left: -30%; } to { margin-left: 100%; } }
+  #statusText { font-size: 12.5px; color: var(--muted); }
+  #errorBox { display: none; margin-top: 10px; padding: 8px 10px; border-radius: 7px; background: #fdecec;
+              color: #8a1c1c; white-space: pre-wrap; font: 12px/1.4 ui-monospace, Menlo, monospace;
+              max-height: 160px; overflow: auto; }
+  .prev { display: flex; align-items: center; gap: 6px; margin-left: auto; font-size: 12.5px; color: var(--muted); }
+  .prev select { max-width: 330px; }
+
+  /* ---- viewer ---- */
+  main { display: grid; grid-template-columns: 1fr 300px; gap: 12px; padding: 0 12px; min-height: 0; }
+  #stage { position: relative; background: var(--panel); border: 1px solid var(--line);
+           border-radius: 10px; overflow: hidden; min-height: 300px; cursor: grab;
+           touch-action: none; }   /* a finger drag rotates the view instead of scrolling */
+  #stage.dragging { cursor: grabbing; }
+  #view { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #timeBadge { position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+               font-size: 15px; font-weight: 600; background: rgba(255,255,255,.85);
+               padding: 2px 10px; border-radius: 6px; pointer-events: none; }
+  #hint { position: absolute; bottom: 8px; left: 12px; color: var(--muted); font-size: 12px; pointer-events: none; }
+  #empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+           text-align: center; color: var(--muted); font-size: 15px; padding: 20px; background: var(--panel); }
+  aside { display: flex; flex-direction: column; gap: 12px; overflow-y: auto; padding-bottom: 4px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .card h2 { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--muted);
+             text-transform: uppercase; letter-spacing: .04em; }
+  .stats { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0;
+           font-variant-numeric: tabular-nums; }
+  .stats dt { color: var(--muted); }
+  .stats dd { margin: 0; text-align: right; font-weight: 600; }
+  #energyChart { width: 100%; height: 140px; display: block; cursor: pointer; }
+  .colorbar { height: 12px; border-radius: 3px;
+    background: linear-gradient(to right, #440154, #472c7a, #3b518b, #2c718e, #21908d, #27ad81, #5cc863, #aadc32, #fde725); }
+  .cbticks { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .legend { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; }
+  .swatch { width: 26px; height: 0; border-top: 3px solid var(--red); }
+  .swatch.dashed { border-top: 2px dashed var(--red); }
+  .row { display: flex; gap: 6px; flex-wrap: wrap; }
+  label.check { display: flex; align-items: center; gap: 6px; margin-top: 8px; cursor: pointer; }
+
+  button, select { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+                   border-radius: 7px; padding: 5px 10px; cursor: pointer; }
+  button:hover:not(:disabled), select:hover { border-color: #c5cbd5; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; min-width: 84px; }
+  button.primary:hover:not(:disabled) { filter: brightness(1.08); }
+  button.run { background: var(--ok); border-color: var(--ok); color: #fff; font-weight: 600; min-width: 130px; }
+  button.run:hover:not(:disabled) { filter: brightness(1.1); }
+
+  footer { display: flex; align-items: center; gap: 12px; padding: 10px 20px 14px; }
+  #scrub { flex: 1; min-width: 0; accent-color: var(--accent); }
+  #stepLabel { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 110px; text-align: right; }
+
+  #empty button { margin-top: 12px; }
+  @media (max-width: 820px) {
+    body { height: auto; min-height: 100vh; }
+    main { grid-template-columns: minmax(0, 1fr); grid-template-rows: min(70vh, 100vw) auto; }
+    aside { overflow: visible; }
+    footer { position: sticky; bottom: 0; z-index: 5; background: var(--bg);
+             border-top: 1px solid var(--line); margin-top: 12px; }
+    .prev { margin-left: 0; }
+  }
+  @media (max-width: 520px) {
+    header { padding: 10px 14px 4px; }
+    header h1 { font-size: 16px; }
+    #settings { margin: 0 8px 10px; padding: 10px; }
+    .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    main { padding: 0 8px; gap: 10px; }
+    footer { gap: 8px; padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); flex-wrap: wrap; }
+    #scrub { order: -1; flex-basis: 100%; }
+    #btnPlay { flex: 1; }
+    #stepLabel { min-width: 0; }
+    #hint { display: none; }
+    .prev select { max-width: 100%; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Wave simulator: scattering by a quarter-disc obstacle</h1>
+  <p>The original C++ solver, compiled to WebAssembly, runs right here in your browser; nothing is sent to a server.</p>
+</header>
+
+<section id="settings">
+  <fieldset id="form">
+    <div class="fields">
+      <div class="field"><label for="N">Grid cells N</label>
+        <input id="N" type="number" step="10" required><div class="sub" id="subN"></div></div>
+      <div class="field"><label for="K">Time steps K</label>
+        <input id="K" type="number" step="50" required><div class="sub" id="subK"></div></div>
+      <div class="field"><label for="radius">Obstacle radius</label>
+        <input id="radius" type="number" step="0.05" required><div class="sub" id="subRadius"></div></div>
+      <div class="field"><label for="S">Edge intervals S</label>
+        <input id="S" type="number" step="1" required><div class="sub"><a id="autoS">auto</a> <span id="subS"></span></div></div>
+      <div class="field"><label for="c">Wave speed c</label>
+        <input id="c" type="number" step="0.1" required><div class="sub"></div></div>
+      <div class="field"><label for="pulseX">Pulse centre x</label>
+        <input id="pulseX" type="number" step="0.05" required><div class="sub"></div></div>
+      <div class="field"><label for="pulseY">Pulse centre y</label>
+        <input id="pulseY" type="number" step="0.05" required><div class="sub"></div></div>
+      <div class="field"><label for="pulseR">Pulse radius</label>
+        <input id="pulseR" type="number" step="0.05" required><div class="sub"></div></div>
+      <div class="field"><label for="frames">Animation frames</label>
+        <input id="frames" type="number" step="10" required><div class="sub" id="subFrames"></div></div>
+    </div>
+  </fieldset>
+  <div class="runbar">
+    <button id="btnRun" class="run">▶ Run simulation</button>
+    <button id="btnCancel" disabled>Cancel</button>
+    <button id="btnDefaults" title="Settings from the published paper">Paper settings</button>
+    <div class="progress">
+      <div class="bar" id="bar"><div></div></div>
+      <div id="statusText">Ready.</div>
+    </div>
+    <label class="prev">This session&rsquo;s runs <select id="runs"><option value="">none yet</option></select></label>
+  </div>
+  <div id="checks"></div>
+  <div id="errorBox"></div>
+</section>
+
+<main>
+  <div id="stage">
+    <canvas id="view"></canvas>
+    <div id="timeBadge">Time = 0.000</div>
+    <div id="hint">Drag to rotate · scroll to zoom · Space play/pause · ← → step</div>
+    <div id="empty"><div style="text-align:center; padding: 0 16px">Choose the settings above and press <b>Run simulation</b>,<br>
+      or start with the settings from the published paper (about 5&ndash;15 s).<br>
+      <button id="btnQuick" class="run">&#9654; Run paper settings</button></div></div>
+  </div>
+
+  <aside>
+    <div class="card">
+      <h2>Now showing</h2>
+      <dl class="stats">
+        <dt>Time</dt><dd id="sTime">–</dd>
+        <dt>Time step</dt><dd id="sStep">–</dd>
+        <dt>Energy</dt><dd id="sEnergy">–</dd>
+        <dt>φ range</dt><dd id="sRange">–</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h2>Energy (click to jump)</h2>
+      <canvas id="energyChart"></canvas>
+    </div>
+    <div class="card">
+      <h2>This run</h2>
+      <dl class="stats" id="runInfo"><dt>–</dt><dd></dd></dl>
+    </div>
+    <div class="card">
+      <h2>View</h2>
+      <div class="row">
+        <button id="btn3d">3D</button>
+        <button id="btnTop">Top</button>
+        <button id="btnReset">Reset</button>
+        <button id="btnPng" title="Save the current picture as PNG">Save PNG</button>
+      </div>
+      <label class="check"><input type="checkbox" id="chkRotate"> Rotate slowly</label>
+      <label class="check"><input type="checkbox" id="chkLoop" checked> Loop</label>
+      <label class="check"><input type="checkbox" id="chkFast"> Faster drawing (coarser mesh)</label>
+    </div>
+    <div class="card">
+      <h2>Colour = wave height φ</h2>
+      <div class="colorbar"></div>
+      <div class="cbticks"><span>−0.5</span><span>0</span><span>0.5</span></div>
+      <div class="legend"><span class="swatch"></span> obstacle edge on the wave</div>
+      <div class="legend"><span class="swatch dashed"></span> obstacle position on the floor</div>
+    </div>
+  </aside>
+</main>
+
+<footer>
+  <button id="btnPlay" class="primary" disabled>▶ Play</button>
+  <input id="scrub" type="range" min="0" max="0" value="0" step="1" aria-label="Time step" disabled>
+  <select id="speed" aria-label="Speed">
+    <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
+    <option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option>
+  </select>
+  <span id="stepLabel"></span>
+</footer>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+
+/* =====================================================================
+   Settings and running (WebAssembly in a background worker, see worker.js)
+   ===================================================================== */
+const FIELDS = ["N", "K", "radius", "S", "c", "pulseX", "pulseY", "pulseR", "frames"];
+/* defaults = the published paper; N, K and frames have lower limits than the
+   local app, so a run stays within a browser's time and memory */
+const LIMITS = {
+  N:      { value: 100,  min: 10,   max: 200,  help: "grid cells per side (h = 1/N)" },
+  K:      { value: 500,  min: 10,   max: 3000, help: "time steps (Δt = 1/K, final time 1)" },
+  radius: { value: 0.4,  min: 0.05, max: 0.9,  help: "obstacle radius (quarter disc in the corner (1,0))" },
+  S:      { value: 25,   min: 2,    max: 200,  help: "intervals on the obstacle edge" },
+  c:      { value: 1,    min: 0.1,  max: 5,    help: "wave speed" },
+  pulseX: { value: 0.5,  min: 0,    max: 1,    help: "starting pulse centre x" },
+  pulseY: { value: 0.5,  min: 0,    max: 1,    help: "starting pulse centre y" },
+  pulseR: { value: 0.25, min: 0.03, max: 0.5,  help: "starting pulse radius" },
+  frames: { value: 250,  min: 10,   max: 400,  help: "frames to keep for the animation" },
+};
+const PAPER = Object.fromEntries(Object.entries(LIMITS).map(([k, v]) => [k, v.value]));
+const MAX_RUNS_KEPT = 6;          // runs kept in memory for the "This session's runs" list
+let sTouched = false, worker = null, runCounter = 0;
+const sessionRuns = [];           // newest first: {id, label, data}
+
+function readForm() {
+  const p = {};
+  for (const f of FIELDS) p[f] = parseFloat($(f).value);
+  return p;
+}
+const autoS = p => Math.max(2, Math.round((Math.PI / 2 * p.radius) / (2.5 / p.N)));  // ~2.5 cells per interval, as in the paper
+function fillForm(p) {
+  for (const f of FIELDS) if (p[f] !== undefined) $(f).value = p[f];
+  // S follows N and the radius automatically unless it was set by hand
+  sTouched = p.S !== undefined && +p.S !== autoS({ N: +p.N, radius: +p.radius });
+  updateChecks();
+}
+
+function updateChecks() {
+  const p = readForm();
+  if (!sTouched && p.N > 0 && p.radius > 0) { $("S").value = autoS(p); p.S = autoS(p); }
+  const h = 1 / p.N, dt = 1 / p.K, cfl = p.c * p.N / p.K;
+  const R = Math.max(1, Math.round(p.radius * p.N));
+  $("subN").textContent = isFinite(h) ? `h = ${h.toFixed(4)}` : "";
+  $("subK").textContent = isFinite(dt) ? `Δt = ${dt.toFixed(4)}` : "";
+  $("subRadius").textContent = isFinite(R) ? `used: ${R}/${p.N} = ${(R / p.N).toFixed(3)}` : "";
+  $("subS").textContent = isFinite(p.S) ? `spacing ${((Math.PI / 2 * R / p.N) / p.S / h).toFixed(1)} h` : "";
+  const saveEvery = Math.max(1, Math.ceil(p.K / p.frames));
+  $("subFrames").textContent = isFinite(saveEvery) ? `every ${saveEvery} step${saveEvery > 1 ? "s" : ""}` : "";
+
+  const parts = [];
+  const cls = cfl <= 0.5 ? "ok" : cfl <= 0.7 ? "warn" : "bad";
+  const word = cfl <= 0.5 ? "stable" : cfl <= 0.7 ? "near the stability limit" : "likely unstable: raise K or lower c";
+  parts.push(`Stability c·Δt/h = <b class="${cls}">${cfl.toFixed(2)}</b> <span class="${cls}">(${word})</span>`);
+  // rough: the paper settings take ~6 s in a desktop browser; cost grows with N²·K, plus a part that grows with S
+  const est = 6 * Math.pow(p.N / 100, 2) * (p.K / 500) * (0.3 + 0.7 * p.S / 25);
+  parts.push(`rough run time ≈ ${est < 60 ? Math.max(1, Math.round(est)) + " s" : (est / 60).toFixed(1) + " min"} on a laptop`);
+  const d = Math.hypot(p.pulseX - 1, p.pulseY);
+  if (d < p.radius + p.pulseR) parts.push(`<span class="warn">pulse overlaps the obstacle</span>`);
+  const bad = FIELDS.filter(f => !(p[f] >= LIMITS[f].min && p[f] <= LIMITS[f].max));
+  if (bad.length) parts.push(`<span class="bad">out of range: ${bad.map(f => `${f} (${LIMITS[f].min}–${LIMITS[f].max})`).join(", ")}</span>`);
+  $("checks").innerHTML = parts.join(" · ");
+  return bad;
+}
+
+// ranges are checked in updateChecks(); no min/max attributes, because the browser
+// counts the arrow-key step from min and would flag e.g. K=500 as invalid
+for (const f of FIELDS) {
+  $(f).title = `${LIMITS[f].help} (${LIMITS[f].min}–${LIMITS[f].max})`;
+  $(f).addEventListener("input", () => { if (f === "S") sTouched = true; updateChecks(); });
+}
+$("autoS").onclick = () => { sTouched = false; updateChecks(); };
+$("btnDefaults").onclick = () => fillForm(PAPER);
+
+function setBusy(b) {
+  $("form").disabled = b;
+  $("btnRun").disabled = b; $("btnDefaults").disabled = b; $("runs").disabled = b;
+  $("btnCancel").disabled = !b;
+  $("btnQuick").disabled = b;
+}
+function setProgress(fraction, text, busyAnim = false) {
+  $("bar").classList.toggle("busy", busyAnim);
+  $("bar").firstElementChild.style.width = `${Math.round(Math.max(0, Math.min(1, fraction)) * 100)}%`;
+  $("statusText").textContent = text;
+}
+function showError(msg) {
+  $("errorBox").style.display = msg ? "block" : "none";
+  $("errorBox").textContent = msg || "";
+}
+
+function startRun() {
+  showError("");
+  const f = readForm();
+  for (const k of FIELDS) if (!isFinite(f[k])) return showError(`Please fill in “${$(k).labels[0].textContent}”.`);
+  const bad = updateChecks();
+  if (bad.length) return showError("Some settings are out of range: " + bad.join(", "));
+  const p = { ...f, N: Math.round(f.N), K: Math.round(f.K), S: Math.round(f.S), frames: Math.round(f.frames) };
+  p.R = Math.max(1, Math.round(p.radius * p.N));
+  if (p.R >= p.N) return showError("The obstacle radius must be smaller than the domain.");
+  p.saveEvery = Math.max(1, Math.ceil(p.K / p.frames));
+  p.cfl = p.c * p.N / p.K;
+
+  if (worker) worker.terminate();
+  worker = new Worker("worker.js");
+  const t0 = performance.now();
+  setBusy(true);
+  setProgress(0, "Starting the solver…", true);
+  worker.onmessage = e => {
+    const m = e.data, t = ((performance.now() - t0) / 1000).toFixed(0);
+    if (m.type === "progress") setProgress(m.step / m.K, `Running: time step ${m.step} of ${m.K} (${t} s)`);
+    else if (m.type === "done") {
+      finishRun();
+      const id = ++runCounter;
+      const label = `#${id} · N=${p.N} K=${p.K} r=${(p.R / p.N).toFixed(2)} c=${p.c}`;
+      sessionRuns.unshift({ id, label, data: m.result });
+      sessionRuns.splice(MAX_RUNS_KEPT);
+      refreshRunList(id);
+      showRun(m.result);
+      setProgress(1, `Finished in ${m.result.seconds} s. Showing the new run.`);
+    } else if (m.type === "error") {
+      finishRun();
+      setProgress(0, "The run failed.");
+      showError(m.message);
+    }
+  };
+  worker.onerror = e => {
+    finishRun(); setProgress(0, "The run failed.");
+    showError("The solver could not start: " + (e.message || "unknown error") +
+              (location.protocol === "file:" ? "\nOpen this page from a web server (e.g. GitHub Pages), not as a file." : ""));
+  };
+  worker.postMessage({ type: "run", params: p });
+}
+function finishRun() {
+  setBusy(false);
+  if (worker) { worker.terminate(); worker = null; }
+}
+$("btnRun").onclick = startRun;
+$("btnCancel").onclick = () => { finishRun(); setProgress(0, "Cancelled."); };
+
+function refreshRunList(selectId) {
+  const sel = $("runs");
+  sel.innerHTML = sessionRuns.length ? "" : '<option value="">none yet</option>';
+  for (const r of sessionRuns) {
+    const o = document.createElement("option");
+    o.value = r.id; o.textContent = r.label;
+    sel.appendChild(o);
+  }
+  if (selectId) sel.value = selectId;
+}
+$("runs").onchange = e => {
+  const r = sessionRuns.find(x => String(x.id) === e.target.value);
+  if (r) { showError(""); showRun(r.data); setProgress(1, "Showing an earlier run."); }
+};
+
+function showRun(data) {
+  loadData(data);
+  fillForm(data.params);         // the form now matches the run on screen
+  const p = data.params;
+  const rows = [
+    ["Grid", `${p.N}×${p.N}` + (data.viewStride > 1 ? ` (shown ${data.nx}×${data.ny})` : "")],
+    ["Time steps", `${p.K}`], ["Obstacle radius", (p.R / p.N).toFixed(3)], ["Edge intervals", p.S],
+    ["Wave speed", p.c], ["Pulse", `(${p.pulseX}, ${p.pulseY}) r ${p.pulseR}`],
+    ["Stability", (+p.cfl).toFixed(2)], ["Run time", `${data.seconds} s`],
+  ];
+  $("runInfo").innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
+}
+
+/* =====================================================================
+   Viewer (same renderer as web/wave_movie.html)
+   ===================================================================== */
+let DATA = null, NX = 0, NY = 0, NPTS = 0, NFRAMES = 0, bytes = null;
+let obstacle = null, obstacleCells = [], MESH_FULL = null, MESH_COARSE = null;
+const LEVEL = new Float32Array(256);          // byte -> phi value
+const frameBytes = f => bytes.subarray(f * NPTS, (f + 1) * NPTS);
+const timeOf = f => DATA.steps[f] / DATA.lastStep;
+
+function nearestIndex(arr, v) {
+  let best = 0;
+  for (let i = 1; i < arr.length; i++) if (Math.abs(arr[i] - v) < Math.abs(arr[best] - v)) best = i;
+  return best;
+}
+
+function loadData(d) {
+  DATA = d; NX = d.nx; NY = d.ny; NPTS = NX * NY; NFRAMES = d.steps.length;
+  bytes = d.bytes;
+  for (let b = 0; b < 256; b++) LEVEL[b] = d.lo + (d.hi - d.lo) * b / 255;
+
+  obstacle = null; obstacleCells = [];
+  if (d.obstacleX.length && d.obstacleX.length === d.obstacleY.length) {
+    let r = 0;
+    for (let k = 0; k < d.obstacleX.length; k++) r += Math.hypot(d.obstacleX[k] - 1, d.obstacleY[k]);
+    r /= d.obstacleX.length;
+    obstacle = [];
+    for (let k = 0; k <= 80; k++) { const t = (Math.PI / 2) * k / 80; obstacle.push([1 - r * Math.cos(t), r * Math.sin(t)]); }
+    obstacleCells = obstacle.map(([x, y]) => nearestIndex(d.y, y) * NX + nearestIndex(d.x, x));
+  }
+  MESH_FULL = buildMesh(1);
+  MESH_COARSE = buildMesh(2);
+  scrub.max = NFRAMES - 1;
+  scrub.disabled = false; $("btnPlay").disabled = false;
+  $("empty").style.display = "none";
+  setPlaying(false);
+  setFrame(0);
+}
+
+/* ---------- colour map (viridis) ---------- */
+const VIRIDIS = [[68,1,84],[71,44,122],[59,81,139],[44,113,142],[33,144,141],[39,173,129],[92,200,99],[170,220,50],[253,231,37]];
+const CMAP = [];
+for (let i = 0; i < 256; i++) {
+  const t = i / 255 * (VIRIDIS.length - 1), k = Math.min(Math.floor(t), VIRIDIS.length - 2), f = t - k;
+  CMAP.push(VIRIDIS[k].map((c, j) => c + (VIRIDIS[k + 1][j] - c) * f));
+}
+const VMIN = -0.5, VMAX = 0.5;
+
+/* ---------- camera ---------- */
+const ZS = 0.375;
+const DEG = Math.PI / 180;
+const DEFAULT_VIEW = { az: -30 * DEG, el: 30 * DEG, zoom: 1 };
+const view = { ...DEFAULT_VIEW };
+let W = 0, H = 0, DPR = 1, cosA, sinA, cosE, sinE, scale, cx, cy, ortho = false;
+const DIST = 3.2;
+
+function setupCamera() {
+  cosA = Math.cos(view.az); sinA = Math.sin(view.az);
+  cosE = Math.cos(view.el); sinE = Math.sin(view.el);
+  ortho = view.el > 89 * DEG;
+  scale = Math.min(W, H) * (ortho ? 0.72 : 0.6) * view.zoom;
+  cx = W / 2; cy = H * (ortho ? 0.47 : 0.52);
+}
+function project(X, Y, Z, out, o) {
+  const x1 = X * cosA - Y * sinA;
+  const y1 = X * sinA + Y * cosA;
+  const d = y1 * cosE - Z * sinE;
+  const u = Z * cosE + y1 * sinE;
+  const f = ortho ? 1 : DIST / (DIST + d);
+  out[o] = cx + x1 * scale * f;
+  out[o + 1] = cy - u * scale * f;
+  out[o + 2] = d;
+}
+const P = (X, Y, Z) => { const o = [0, 0, 0]; project(X, Y, Z, o, 0); return o; };
+
+function buildMesh(stride) {
+  const pick = n => { const a = []; for (let i = 0; i < n; i += stride) a.push(i); if (a[a.length - 1] !== n - 1) a.push(n - 1); return a; };
+  const ix = pick(NX), iy = pick(NY), mx = ix.length, my = iy.length, nq = (mx - 1) * (my - 1);
+  return { ix, iy, mx, my, nq, scr: new Float32Array(mx * my * 3), Z: new Float32Array(mx * my),
+           qd: new Float32Array(nq), order: new Uint32Array(nq) };
+}
+const currentMesh = () => ($("chkFast").checked || drag) ? MESH_COARSE : MESH_FULL;
+
+/* ---------- drawing ---------- */
+const canvas = $("view");
+const ctx = canvas.getContext("2d");
+let frame = 0;
+
+function resize() {
+  const r = canvas.getBoundingClientRect();
+  DPR = window.devicePixelRatio || 1;
+  W = r.width; H = r.height;
+  canvas.width = Math.round(W * DPR); canvas.height = Math.round(H * DPR);
+  requestDraw();
+}
+function poly(pts, fill, stroke) {
+  ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+  ctx.closePath();
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke) { ctx.strokeStyle = stroke; ctx.stroke(); }
+}
+function line(a, b) { ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); }
+function text(s, p, align = "center") { ctx.textAlign = align; ctx.fillText(s, p[0], p[1]); }
+
+function drawBox() {
+  const top = ortho, zf = -ZS, zt = ZS;
+  const xFar = P(0.5, 0, 0)[2] > P(-0.5, 0, 0)[2] ? 0.5 : -0.5;
+  const yFar = P(0, 0.5, 0)[2] > P(0, -0.5, 0)[2] ? 0.5 : -0.5;
+  const xNear = -xFar, yNear = -yFar;
+  ctx.lineWidth = 1;
+  if (!top) {
+    poly([P(xFar, -.5, zf), P(xFar, .5, zf), P(xFar, .5, zt), P(xFar, -.5, zt)], "#f0f1f3", "#d5d9df");
+    poly([P(-.5, yFar, zf), P(.5, yFar, zf), P(.5, yFar, zt), P(-.5, yFar, zt)], "#ebedf0", "#d5d9df");
+  }
+  poly([P(-.5, -.5, zf), P(.5, -.5, zf), P(.5, .5, zf), P(-.5, .5, zf)], "#f4f5f7", "#c9ced6");
+  ctx.strokeStyle = "#dde1e6";
+  for (let k = 1; k < 5; k++) {
+    const g = k / 5 - 0.5;
+    line(P(g, -.5, zf), P(g, .5, zf)); line(P(-.5, g, zf), P(.5, g, zf));
+    if (!top) { line(P(g, yFar, zf), P(g, yFar, zt)); line(P(xFar, g, zf), P(xFar, g, zt)); }
+  }
+  if (!top) for (let k = -2; k <= 2; k++) {
+    const z = k * 0.5 * ZS;
+    line(P(-.5, yFar, z), P(.5, yFar, z)); line(P(xFar, -.5, z), P(xFar, .5, z));
+  }
+  ctx.fillStyle = "#4a5263";
+  ctx.font = "12px -apple-system, Segoe UI, Roboto, sans-serif";
+  ctx.textBaseline = "middle";
+  const off = 0.07;
+  const yLab = yNear + Math.sign(yNear) * off, xLab = xNear + Math.sign(xNear) * off;
+  for (let k = 0; k <= 5; k++) {
+    const v = k / 5, g = v - 0.5;
+    text(v.toFixed(1), P(g, top ? -.5 - off : yLab, zf));
+    text(v.toFixed(1), P(top ? -.5 - off : xLab, g, zf));
+  }
+  ctx.font = "italic 14px Georgia, serif";
+  text("x", P(0, top ? -.5 - 2.4 * off : yNear + Math.sign(yNear) * 2.6 * off, zf));
+  text("y", P(top ? -.5 - 2.6 * off : xNear + Math.sign(xNear) * 2.6 * off, 0, zf));
+  if (!top) {
+    ctx.font = "12px -apple-system, Segoe UI, Roboto, sans-serif";
+    const zx = xNear + Math.sign(xNear) * off * 0.6;
+    for (let k = -1; k <= 2; k++) text((k * 0.5).toFixed(1), P(zx, yFar, k * 0.5 * ZS));
+    ctx.font = "italic 14px Georgia, serif";
+    text("φ", P(xNear + Math.sign(xNear) * off * 2, yFar, ZS * 1.15));
+  }
+}
+
+function drawObstacleFloor() {
+  if (!obstacle) return;
+  ctx.save();
+  ctx.setLineDash([6, 4]); ctx.lineWidth = 1.5; ctx.strokeStyle = "#d62728";
+  ctx.beginPath();
+  obstacle.forEach(([x, y], k) => { const p = P(x - .5, y - .5, -ZS); k ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]); });
+  ctx.stroke();
+  ctx.restore();
+}
+function drawObstacleOnSurface(b) {
+  if (!obstacle) return;
+  ctx.lineWidth = 3; ctx.strokeStyle = "#d62728"; ctx.lineJoin = "round";
+  ctx.beginPath();
+  obstacle.forEach(([x, y], k) => {
+    const p = P(x - .5, y - .5, LEVEL[b[obstacleCells[k]]] * ZS + 0.01);
+    k ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]);
+  });
+  ctx.stroke();
+}
+
+function drawSurface(b) {
+  const { ix, iy, mx, my, nq, scr, Z, qd, order } = currentMesh();
+  for (let j = 0; j < my; j++) {
+    const gy = DATA.y[iy[j]] - 0.5;
+    for (let i = 0; i < mx; i++) {
+      const v = j * mx + i, z = LEVEL[b[iy[j] * NX + ix[i]]] * ZS;
+      Z[v] = z;
+      project(DATA.x[ix[i]] - 0.5, gy, z, scr, v * 3);
+    }
+  }
+  let q = 0;
+  for (let j = 0; j < my - 1; j++) for (let i = 0; i < mx - 1; i++, q++) {
+    const v = j * mx + i;
+    qd[q] = scr[v * 3 + 2] + scr[(v + 1) * 3 + 2] + scr[(v + mx) * 3 + 2] + scr[(v + mx + 1) * 3 + 2];
+    order[q] = q;
+  }
+  order.sort((a, c) => qd[c] - qd[a]);       // paint far quads first
+
+  const lx = -0.35 * sinA, ly = -0.35 * cosA, lz = 0.94;
+  ctx.lineWidth = 0.6; ctx.lineJoin = "miter";
+  const wq = mx - 1;
+  for (let n = 0; n < nq; n++) {
+    const qq = order[n], j = (qq / wq) | 0, i = qq - j * wq, v = j * mx + i;
+    const v1 = v + 1, v2 = v + mx + 1, v3 = v + mx;
+    const i0 = Math.max(0, i - 1), i1 = Math.min(mx - 1, i + 2);
+    const j0 = Math.max(0, j - 1), j1 = Math.min(my - 1, j + 2);
+    const sx = (Z[j * mx + i1] + Z[(j + 1) * mx + i1] - Z[j * mx + i0] - Z[(j + 1) * mx + i0]) /
+               (2 * (DATA.x[ix[i1]] - DATA.x[ix[i0]]));
+    const sy = (Z[j1 * mx + i] + Z[j1 * mx + i + 1] - Z[j0 * mx + i] - Z[j0 * mx + i + 1]) /
+               (2 * (DATA.y[iy[j1]] - DATA.y[iy[j0]]));
+    const len = Math.hypot(sx, sy, 1);
+    const shade = 0.74 + 0.26 * Math.abs((-sx * lx - sy * ly + lz) / len);
+    const phi = (Z[v] + Z[v1] + Z[v2] + Z[v3]) / (4 * ZS);
+    const t = Math.max(0, Math.min(255, Math.round((phi - VMIN) / (VMAX - VMIN) * 255)));
+    const c = CMAP[t];
+    const col = `rgb(${c[0] * shade | 0},${c[1] * shade | 0},${c[2] * shade | 0})`;
+    ctx.beginPath();
+    ctx.moveTo(scr[v * 3], scr[v * 3 + 1]);
+    ctx.lineTo(scr[v1 * 3], scr[v1 * 3 + 1]);
+    ctx.lineTo(scr[v2 * 3], scr[v2 * 3 + 1]);
+    ctx.lineTo(scr[v3 * 3], scr[v3 * 3 + 1]);
+    ctx.closePath();
+    ctx.fillStyle = col; ctx.strokeStyle = col;
+    ctx.fill(); ctx.stroke();
+  }
+}
+
+function draw() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, W, H);
+  if (!DATA) return;
+  setupCamera();
+  const b = frameBytes(frame);
+  drawBox();
+  drawObstacleFloor();
+  drawSurface(b);
+  drawObstacleOnSurface(b);
+  updateReadouts(b);
+}
+
+/* ---------- readouts and energy chart ---------- */
+const scrub = $("scrub");
+function updateReadouts(b) {
+  const t = timeOf(frame), step = DATA.steps[frame];
+  let mn = 255, mx = 0;
+  for (let i = 0; i < b.length; i++) { const v = b[i]; if (v < mn) mn = v; if (v > mx) mx = v; }
+  $("timeBadge").textContent = `Time = ${t.toFixed(3)}`;
+  $("sTime").textContent = t.toFixed(3);
+  $("sStep").textContent = `${step} / ${DATA.lastStep}`;
+  $("sEnergy").textContent = DATA.energy.length > step ? DATA.energy[step].toFixed(4) : "–";
+  $("sRange").textContent = `${LEVEL[mn].toFixed(2)} … ${LEVEL[mx].toFixed(2)}`;
+  $("stepLabel").textContent = `frame ${frame + 1} / ${NFRAMES}`;
+  scrub.value = frame;
+  drawEnergy();
+}
+
+const ec = $("energyChart"), ex = ec.getContext("2d");
+const EPAD = { l: 34, r: 8, t: 8, b: 22 };
+function drawEnergy() {
+  const r = ec.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  if (ec.width !== Math.round(r.width * dpr)) { ec.width = Math.round(r.width * dpr); ec.height = Math.round(r.height * dpr); }
+  ex.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const w = r.width, h = r.height, E = DATA.energy;
+  ex.clearRect(0, 0, w, h);
+  if (!E.length) { ex.fillStyle = "#667085"; ex.fillText("no energy data", 10, 20); return; }
+  let emax = 0; for (const e of E) if (e > emax) emax = e;
+  emax = (emax || 1) * 1.05;
+  const X = t => EPAD.l + t * (w - EPAD.l - EPAD.r);
+  const Y = e => h - EPAD.b - e / emax * (h - EPAD.t - EPAD.b);
+  ex.strokeStyle = "#e3e6eb"; ex.fillStyle = "#667085"; ex.lineWidth = 1;
+  ex.font = "11px -apple-system, Segoe UI, Roboto, sans-serif";
+  ex.textAlign = "right"; ex.textBaseline = "middle";
+  const raw = emax / 4, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const estep = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw);
+  for (let e = 0; e <= emax; e += estep) {
+    ex.beginPath(); ex.moveTo(EPAD.l, Y(e)); ex.lineTo(w - EPAD.r, Y(e)); ex.stroke();
+    ex.fillText(+e.toPrecision(3) + "", EPAD.l - 4, Y(e));
+  }
+  ex.textAlign = "center"; ex.textBaseline = "top";
+  for (let k = 0; k <= 4; k++) ex.fillText(String(k / 4), X(k / 4), h - EPAD.b + 5);
+  ex.strokeStyle = "#2f6fde"; ex.lineWidth = 1.8;
+  ex.beginPath();
+  E.forEach((e, k) => { const x = X(k / (E.length - 1)), y = Y(e); k ? ex.lineTo(x, y) : ex.moveTo(x, y); });
+  ex.stroke();
+  const step = DATA.steps[frame], t = step / DATA.lastStep;
+  ex.strokeStyle = "#d62728"; ex.lineWidth = 1;
+  ex.beginPath(); ex.moveTo(X(t), EPAD.t); ex.lineTo(X(t), h - EPAD.b); ex.stroke();
+  if (E[step] !== undefined) { ex.fillStyle = "#d62728"; ex.beginPath(); ex.arc(X(t), Y(E[step]), 3.5, 0, 2 * Math.PI); ex.fill(); }
+}
+function seekFromChart(evt) {
+  if (!DATA) return;
+  const r = ec.getBoundingClientRect();
+  const t = Math.max(0, Math.min(1, (evt.clientX - r.left - EPAD.l) / (r.width - EPAD.l - EPAD.r)));
+  // nearest saved frame to that time
+  let best = 0;
+  for (let f = 1; f < NFRAMES; f++) if (Math.abs(timeOf(f) - t) < Math.abs(timeOf(best) - t)) best = f;
+  setFrame(best);
+}
+let chartDrag = false;
+ec.addEventListener("pointerdown", e => { chartDrag = true; ec.setPointerCapture(e.pointerId); seekFromChart(e); });
+ec.addEventListener("pointermove", e => { if (chartDrag) seekFromChart(e); });
+ec.addEventListener("pointerup", () => { chartDrag = false; });
+
+/* ---------- playback ---------- */
+let playing = false, pos = 0, lastT = 0, needDraw = true;
+const BASE_FPS = 25;
+function requestDraw() { needDraw = true; }
+function setFrame(f) { if (!DATA) return; frame = Math.max(0, Math.min(NFRAMES - 1, f)); pos = frame; requestDraw(); }
+function setPlaying(p) {
+  playing = p && !!DATA;
+  if (playing && frame >= NFRAMES - 1) setFrame(0);
+  $("btnPlay").textContent = playing ? "❚❚ Pause" : "▶ Play";
+}
+function tick(now) {
+  const dt = lastT ? Math.min(0.1, (now - lastT) / 1000) : 0;
+  lastT = now;
+  if (playing) {
+    pos += dt * BASE_FPS * parseFloat($("speed").value);
+    if (pos >= NFRAMES - 1) {
+      if ($("chkLoop").checked) pos = pos % (NFRAMES - 1);
+      else { pos = NFRAMES - 1; setPlaying(false); }
+    }
+    const f = Math.floor(pos);
+    if (f !== frame) { frame = f; needDraw = true; }
+  }
+  if ($("chkRotate").checked && view.el < 89 * DEG) { view.az += dt * 0.25; needDraw = true; }
+  if (needDraw && W > 0) { needDraw = false; draw(); }
+  requestAnimationFrame(tick);
+}
+
+/* ---------- controls ---------- */
+$("btnPlay").onclick = () => setPlaying(!playing);
+scrub.oninput = () => setFrame(parseInt(scrub.value, 10));
+$("btn3d").onclick = () => { view.az = DEFAULT_VIEW.az; view.el = DEFAULT_VIEW.el; requestDraw(); };
+$("btnTop").onclick = () => { view.az = 0; view.el = 90 * DEG; $("chkRotate").checked = false; requestDraw(); };
+$("btnReset").onclick = () => { Object.assign(view, DEFAULT_VIEW); requestDraw(); };
+$("chkFast").onchange = () => requestDraw();
+$("btnPng").onclick = () => {
+  if (!DATA) return;
+  const a = document.createElement("a");
+  a.download = `wave_N${DATA.params.N}_step${String(DATA.steps[frame]).padStart(3, "0")}.png`;
+  a.href = canvas.toDataURL("image/png");
+  a.click();
+};
+
+const stage = $("stage");
+let drag = null;
+stage.addEventListener("pointerdown", e => {
+  if (!DATA) return;
+  drag = { x: e.clientX, y: e.clientY, az: view.az, el: view.el };
+  stage.setPointerCapture(e.pointerId); stage.classList.add("dragging");
+});
+stage.addEventListener("pointermove", e => {
+  if (!drag) return;
+  view.az = drag.az - (e.clientX - drag.x) * 0.008;
+  view.el = Math.max(0, Math.min(90 * DEG, drag.el + (e.clientY - drag.y) * 0.008));
+  requestDraw();
+});
+const endDrag = () => { drag = null; stage.classList.remove("dragging"); requestDraw(); };
+stage.addEventListener("pointerup", endDrag);
+stage.addEventListener("pointercancel", endDrag);
+stage.addEventListener("wheel", e => {
+  if (!DATA) return;
+  e.preventDefault();
+  view.zoom = Math.max(0.4, Math.min(3, view.zoom * Math.exp(-e.deltaY * 0.0015)));
+  requestDraw();
+}, { passive: false });
+
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;  // typing in a field
+  if (e.code === "Space") { e.preventDefault(); setPlaying(!playing); }
+  else if (e.key === "ArrowRight") { setPlaying(false); setFrame(frame + 1); }
+  else if (e.key === "ArrowLeft") { setPlaying(false); setFrame(frame - 1); }
+  else if (e.key === "Home") setFrame(0);
+  else if (e.key === "End") setFrame(NFRAMES - 1);
+});
+
+/* ---------- start-up ---------- */
+new ResizeObserver(resize).observe(stage);
+resize();
+requestAnimationFrame(tick);
+
+fillForm(PAPER);
+$("btnQuick").onclick = () => { fillForm(PAPER); startRun(); };
+if (typeof WebAssembly !== "object" || typeof Worker !== "function") {
+  showError("This browser does not support WebAssembly workers, which the simulator needs.");
+  $("btnRun").disabled = true; $("btnQuick").disabled = true;
+}
+</script>
+</body>
+</html>
